@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GenAI SQL Assistant</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  :root{--bg:#05091a;--card:#0a1230;--border:#1a2d60;--text:#f1f5f9;--muted:#6b7280;--dim:#9ca3af;--blue:#3b82f6;--green:#22c55e;--red:#ef4444;--cyan:#38bdf8}
+  body{background:var(--bg);color:var(--text);font-family:-apple-system,'Inter',sans-serif;min-height:100vh;padding:24px;display:flex;flex-direction:column;gap:16px;max-width:900px;margin:0 auto}
+  h1{font-size:18px;font-weight:600}
+  .sub{color:var(--muted);font-size:13px}
+  .status{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--dim)}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+  .dot.ok{background:var(--green)}
+  .dot.bad{background:var(--red)}
+  textarea{width:100%;background:var(--card);border:1px solid var(--border);border-radius:8px;color:var(--text);padding:12px;font-size:14px;resize:vertical;min-height:60px}
+  button{background:var(--blue);color:white;border:none;border-radius:8px;padding:10px 18px;font-size:14px;cursor:pointer}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:14px}
+  .label{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-bottom:8px}
+  pre{white-space:pre-wrap;font-family:'Fira Code',monospace;font-size:13px;color:var(--cyan)}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--border)}
+  th{color:var(--muted);font-weight:500}
+  .meta{display:flex;gap:16px;font-size:12px;color:var(--dim);flex-wrap:wrap}
+  .error{color:var(--red);font-size:13px}
+  .examples{display:flex;gap:8px;flex-wrap:wrap;font-size:12px}
+  .examples button{background:var(--card);border:1px solid var(--border);color:var(--dim);padding:6px 10px}
+</style>
+</head>
+<body>
+  <div>
+    <h1>GenAI SQL Assistant</h1>
+    <div class="sub">Real backend: SQLite + local RAG (TF-IDF) + local LLM (Ollama)</div>
+  </div>
+  <div class="status"><span id="dot" class="dot"></span><span id="status-text">checking backend...</span></div>
+
+  <div class="examples" id="examples"></div>
+
+  <textarea id="question" placeholder="Ask a question about the store's customers, orders, or products..."></textarea>
+  <div><button id="run" onclick="runQuery()">Run Query</button></div>
+
+  <div id="output"></div>
+
+<script>
+const EXAMPLES = [
+  "List all customers from India",
+  "Show me all completed orders",
+  "What is the total revenue per product category",
+  "How many orders has each customer placed",
+  "Find the top 5 most expensive products",
+];
+
+function el(tag, props, children) {
+  const e = document.createElement(tag);
+  Object.assign(e, props || {});
+  (children || []).forEach(c => e.appendChild(c));
+  return e;
+}
+
+async function checkHealth() {
+  const dot = document.getElementById('dot');
+  const text = document.getElementById('status-text');
+  try {
+    const res = await fetch('/health');
+    const data = await res.json();
+    if (data.llm_reachable) {
+      dot.className = 'dot ok';
+      text.textContent = `backend online · llm: ${data.llm} · db: ${data.db}`;
+    } else {
+      dot.className = 'dot bad';
+      text.textContent = `backend online, but Ollama is unreachable (model: ${data.llm})`;
+    }
+  } catch (e) {
+    dot.className = 'dot bad';
+    text.textContent = 'backend unreachable';
+  }
+}
+
+function renderExamples() {
+  const container = document.getElementById('examples');
+  EXAMPLES.forEach(q => {
+    const btn = el('button', { textContent: q, onclick: () => { document.getElementById('question').value = q; runQuery(); } });
+    container.appendChild(btn);
+  });
+}
+
+async function runQuery() {
+  const question = document.getElementById('question').value.trim();
+  if (!question) return;
+  const runBtn = document.getElementById('run');
+  const output = document.getElementById('output');
+  runBtn.disabled = true;
+  output.innerHTML = '';
+  output.appendChild(el('div', { className: 'sub', textContent: 'Running agent pipeline against the live backend...' }));
+
+  try {
+    const res = await fetch('/query', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question }),
+    });
+    const data = await res.json();
+    output.innerHTML = '';
+
+    if (!res.ok) {
+      output.appendChild(el('div', { className: 'card' }, [
+        el('div', { className: 'label', textContent: 'Error' }),
+        el('div', { className: 'error', textContent: data.detail || 'Request failed' }),
+      ]));
+      return;
+    }
+
+    const sqlCard = el('div', { className: 'card' }, [
+      el('div', { className: 'label', textContent: 'Generated SQL' }),
+      el('pre', { textContent: data.sql }),
+    ]);
+
+    const metaCard = el('div', { className: 'meta' }, [
+      el('span', { textContent: `intent: ${data.intent}` }),
+      el('span', { textContent: `confidence: ${data.confidence}` }),
+      el('span', { textContent: `${data.row_count} rows` }),
+      el('span', { textContent: `${data.latency_ms} ms` }),
+    ]);
+
+    const table = el('table');
+    const thead = el('tr');
+    data.columns.forEach(c => thead.appendChild(el('th', { textContent: c })));
+    table.appendChild(el('thead', {}, [thead]));
+    const tbody = el('tbody');
+    data.rows.forEach(row => {
+      const tr = el('tr');
+      data.columns.forEach(c => tr.appendChild(el('td', { textContent: String(row[c] ?? '') })));
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+
+    const resultsCard = el('div', { className: 'card' }, [
+      el('div', { className: 'label', textContent: 'Results' }),
+      table,
+    ]);
+
+    output.appendChild(sqlCard);
+    output.appendChild(metaCard);
+    output.appendChild(resultsCard);
+  } catch (e) {
+    output.innerHTML = '';
+    output.appendChild(el('div', { className: 'error', textContent: 'Request failed: ' + e.message }));
+  } finally {
+    runBtn.disabled = false;
+  }
+}
+
+renderExamples();
+checkHealth();
+</script>
+</body>
+</html>
